@@ -30,8 +30,8 @@ Someone may be listening on the machine you work on.
 - Ask the user before you run `./install.sh`, open the app, or connect or disconnect a speaker. Never
   disconnect a room that is playing.
 - Never launch or quit Airfoil.
-- `./release.sh` uploads the app to Apple and `./release.sh --publish` creates a public release. Run
-  either only when the user asks for it.
+- `./release.sh` uploads the app to Apple, `./release.sh --publish` creates a public release and
+  `./update-tap.sh` changes the public Homebrew tap. Run them only when the user asks for it.
 
 ## How this project works
 
@@ -59,6 +59,8 @@ Someone may be listening on the machine you work on.
 - For a release, raise both version strings in `Info.plist`, push, wait for CI and run `./release.sh`
   with `--publish`. Releases are built and signed on the maintainer's Mac, never in CI. GitHub locks a
   published release, so a mistake needs a new version.
+- `release.sh` ends with `update-tap.sh`, which points the cask in maelos-software/homebrew-tap to the new
+  release. If only that step fails, run `./update-tap.sh` again.
 - Pin every GitHub action to a commit, with its version in a comment, so that Dependabot can update it.
   Run `actionlint` and `zizmor .github` after changing a workflow.
 

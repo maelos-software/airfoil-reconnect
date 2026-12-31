@@ -87,6 +87,7 @@ if ((publish)); then
     # GitHub signs the release a moment after it is published.
     for _ in $(seq 1 12); do
         if gh release verify "$tag" && gh release verify-asset "$tag" "$zip"; then
+            ./update-tap.sh "$tag"
             exit 0
         fi
         sleep 5
