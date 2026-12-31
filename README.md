@@ -53,6 +53,16 @@ You need Airfoil, a Mac with macOS 14.4 or later and Sonos speakers that support
 You can change both answers in System Settings > Privacy & Security, under Local Network and under
 Automation.
 
+With [Homebrew](https://brew.sh), these commands replace the first two steps. Homebrew asks for the
+`trust` line because the app isn't in its own catalog. Open the app from your Applications folder
+afterwards.
+
+```bash
+brew tap maelos-software/tap
+brew trust --cask maelos-software/tap/airfoil-reconnect
+brew install --cask airfoil-reconnect
+```
+
 **If a speaker never plays anything from Airfoil,** update its firmware in the Sonos app first. Rogue
 Amoeba describes
 [a Sonos firmware bug from late 2024](https://rogueamoeba.com/support/knowledgebase/?showArticle=Airfoil-Sonos)
