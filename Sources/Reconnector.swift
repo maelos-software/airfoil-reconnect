@@ -12,6 +12,8 @@ protocol SpeakerControl {
 struct Reconnector {
     enum Outcome: Equatable {
         case reconnected(AirPlaySession)
+        /// The speaker was connected again before the app asked for it.
+        case connectedByHand
         /// Airfoil no longer had this session, so nothing was touched.
         case alreadyDisconnected
         /// Airfoil could not say whether the speaker is connected, so nothing was touched.
@@ -23,20 +25,23 @@ struct Reconnector {
         case airfoilQuit
     }
 
-    /// Seconds between the disconnect and the new connection.
-    static let gap: TimeInterval = 3
+    /// The shortest time between the disconnect and the new connection, even in a hurry.
+    static let shortestPause: TimeInterval = 3
     /// Seconds after which an unanswered connect is sent again.
     static let retryInterval: TimeInterval = 10
-    /// Seconds after the gap in which the speaker has to be connected again.
+    /// Seconds after the pause in which the speaker has to be connected again.
     static let deadline: TimeInterval = 30
 
     let airfoil: any SpeakerControl
     /// The open AirPlay sessions, nil once Airfoil has quit.
     let openSessions: () -> Set<AirPlaySession>?
     let uptime: () -> TimeInterval
-    let pause: (TimeInterval) async -> Void
+    let sleep: (TimeInterval) async -> Void
+    /// Whether to cut the pause short, because the user quit the app or turned reconnecting off.
+    let isInHurry: () -> Bool
 
-    func reconnect(_ speaker: String, session: AirPlaySession) async -> Outcome {
+    /// Leaves the speaker off for `pause` seconds in between.
+    func reconnect(_ speaker: String, session: AirPlaySession, pause: TimeInterval) async -> Outcome {
         guard let earlier = openSessions() else { return .airfoilQuit }
         do {
             guard try airfoil.isConnected(speaker), earlier.contains(session) else { return .alreadyDisconnected }
@@ -49,20 +54,22 @@ struct Reconnector {
         // with a connect sent.
         var problem: String?
         do { try airfoil.disconnect(speaker) } catch { problem = "\(error)" }
-        await pause(Self.gap)
+        let connectAt = uptime() + pause
+        let giveUpAt = connectAt + Self.deadline
+        await sleep(min(pause, Self.shortestPause))
 
-        let giveUpAt = uptime() + Self.deadline
         var connectSentAt: TimeInterval?
         while true {
             guard let open = openSessions() else { return .airfoilQuit }
             // While the old session is open, the disconnect may still be coming and take the new one along.
             if !open.contains(session),
                let opened = open.first(where: { $0.address == session.address && !earlier.contains($0) }) {
-                return .reconnected(opened)
+                return connectSentAt == nil ? .connectedByHand : .reconnected(opened)
             }
 
             let isLastTry = uptime() >= giveUpAt
-            let connectIsDue = connectSentAt.map { uptime() - $0 >= Self.retryInterval } ?? true
+            let connectIsDue = connectSentAt.map { uptime() - $0 >= Self.retryInterval }
+                ?? (uptime() >= connectAt || isInHurry())
             if connectIsDue || isLastTry {
                 let isConnected = (try? airfoil.isConnected(speaker)) == true
                 if !isConnected {
@@ -71,7 +78,7 @@ struct Reconnector {
                 }
                 if isLastTry { return isConnected ? .noNewSession(problem) : .leftDisconnected(problem) }
             }
-            await pause(0.5)
+            await sleep(0.5)
         }
     }
 }

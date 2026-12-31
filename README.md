@@ -1,14 +1,38 @@
-# Airfoil Reconnect
+<p align="center">
+  <img src="Icon/AppIcon.svg" width="144" alt="App icon, two dots that grow into sound bars">
+</p>
 
-A small macOS menu bar app that reconnects Sonos rooms which
-[Airfoil](https://rogueamoeba.com/airfoil/) has connected but which never start playing.
+<h1 align="center">Airfoil Reconnect</h1>
 
-## The problem
+<p align="center">
+  A macOS menu bar app for Sonos speakers that are connected in
+  <a href="https://rogueamoeba.com/airfoil/">Airfoil</a> but play no sound.<br>
+  It notices the silent room and reconnects it over AirPlay until it plays.
+</p>
 
-When Airfoil sends audio to several Sonos rooms at once, some rooms accept the AirPlay connection
-and receive the whole audio stream but stay silent. Airfoil shows them as connected. Turning the
-room off and on again in Airfoil fixes it. This was seen with Airfoil 5.13.1, macOS 27.3.1 and
-Sonos firmware 98.1. The cause is unknown, so the app works around the fault and doesn't fix it.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/menu-dark.png">
+    <img src="docs/menu-light.png" width="568" alt="The menu while it reconnects a room called Patio, and afterwards, when it says that Patio was fixed and all four rooms are playing">
+  </picture>
+</p>
+
+> **This is an independent project, not an official Airfoil product.** It is not made, endorsed or
+> supported by Rogue Amoeba or Sonos, and neither company is associated with it. Airfoil is a
+> trademark of Rogue Amoeba Software, Inc. Sonos is a trademark of Sonos, Inc. Both names are used here
+> only to say what the app works with. Please don't ask Rogue Amoeba for help with this app.
+
+## Connected in Airfoil, but no sound from Sonos
+
+When Airfoil sends audio to several Sonos speakers at once, some of them accept the AirPlay connection
+and receive the whole audio stream but stay silent. Airfoil shows them as connected. Turning the room
+off and on again in Airfoil usually brings the sound back, sometimes only after several tries. The app
+does that for you. The cause is unknown, so it works around the fault and doesn't fix it.
+
+This was seen with Airfoil 5.13.1, macOS 27.3.1 and Sonos firmware 98.1. If a speaker never plays
+anything from Airfoil, update its firmware first. Rogue Amoeba describes
+[a Sonos firmware bug from late 2024](https://rogueamoeba.com/support/knowledgebase/?showArticle=Airfoil-Sonos)
+that newer firmware may fix.
 
 A Sonos speaker says over its local HTTP interface (port 1400) what it is doing. A healthy room
 reports `PLAYING` about a second after Airfoil connects. A stuck room reports `STOPPED` with
@@ -19,14 +43,14 @@ nothing loaded for as long as it is left alone.
 You need Airfoil for Mac on macOS 14.4 or later. The app has been tested with Airfoil 5.13.1 on
 macOS 27.3.1.
 
-Download the zip from the [latest release](https://github.com/rmk40/airfoil-reconnect/releases/latest),
+Download the zip from the [latest release](https://github.com/maelos-software/airfoil-reconnect/releases/latest),
 unpack it, move Airfoil Reconnect to your Applications folder and open it.
 
 To build it yourself, you need Xcode or the Command Line Tools with a compiler that supports
 Swift 6.
 
 ```bash
-git clone https://github.com/rmk40/airfoil-reconnect.git
+git clone https://github.com/maelos-software/airfoil-reconnect.git
 cd airfoil-reconnect
 ./install.sh
 ```
@@ -60,6 +84,8 @@ dimmed when Airfoil isn't running or reconnecting is turned off.
 
 - **Reconnect Stuck Rooms** turns the reconnecting off and on. While it is off, stuck rooms are only
   logged.
+- **Retry Forever** keeps trying until a stuck room plays. While it is off, the app gives up on a room
+  after 20 attempts, about five minutes, until the room plays or Airfoil restarts.
 - **Open at Login** starts the app when you log in. It is on after the first start.
 - **Show Log** opens `~/Library/Logs/airfoil-reconnect/airfoil-reconnect.log`.
 
@@ -71,24 +97,36 @@ waits for macOS to report that Airfoil has started.
 
 A room counts as stuck when all of this is true.
 
-- The app has watched the connection for at least 8 seconds.
+- The app has watched the connection for at least 8 seconds. Connections that the app itself opened get
+  the times in the table below.
 - The room has not been seen playing Airfoil's stream on this connection.
 - The last three answers were `STOPPED`. A room that can't be reached or is in any other state is
   never stuck.
 - The room isn't holding Airfoil's stream (it would have started and been stopped since) and isn't
   following another room.
 
-The app then checks that Airfoil still shows the room as connected, disconnects it, waits 3 seconds
-and connects it again. Stuck rooms are handled one at a time. If Airfoil doesn't connect the room,
-the app asks again every 10 seconds for up to 30 seconds. If you quit the app in the middle of this,
-it finishes the reconnect first.
+The app then checks that Airfoil still shows the room as connected, disconnects it, waits and connects
+it again. If the room is still silent, it tries again.
+
+| Attempt     | Starts after the room was silent for | Leaves the room off for |
+| ----------- | ------------------------------------ | ----------------------- |
+| 1           | 8 seconds                            | 3 seconds               |
+| 2 to 5      | 3 seconds                            | 3 seconds               |
+| 6 to 20     | 5 seconds                            | 10 seconds              |
+| 21 and more | 50 seconds                           | 10 seconds              |
+
+The first 20 attempts take about five minutes. After that there is one about every minute.
+
+Stuck rooms are handled one at a time, starting with the one that has had the fewest attempts. If
+Airfoil doesn't connect the room, the app asks again every 10 seconds for up to 30 seconds. If you
+quit the app in the middle of this, it finishes the reconnect first.
 
 Once a room has played, the app leaves that connection alone. Pausing, stopping the room in the
 Sonos app or starting another source there never triggers a reconnect.
 
-After three reconnects in a row without playing, the app gives up on the room. The room gets its
-three attempts back as soon as it plays or when Airfoil restarts. The limit also covers a room that
-is silent for a harmless reason, for example because the music was paused when it connected.
+The count starts over once the room plays or Airfoil restarts. To stop this for one room, turn it off
+in Airfoil while the menu shows it as "Retrying". A room you turn off during the short pause between
+disconnect and connect comes back on.
 
 ## The log
 
@@ -99,10 +137,12 @@ The log has a line for each event and nothing in between. Counting the `stuck` l
 | -------------------------------------------- | ----------------------------------------------------------------------------- |
 | `playing, 1 s after it connected`            | The room started. Without a time, it was connected before the app started.    |
 | `stuck, connected but not playing after 8 s` | A failed start. The same line or the next one says what the app did.          |
-| `reconnected (attempt 1 of 3)`               | Airfoil connected the room again. A `playing` line follows if that helped.    |
-| `gave up after 3 failed attempts`            | The room is left alone until it plays or Airfoil restarts.                    |
+| `reconnected (attempt 1)`                    | Airfoil connected the room again. A `playing` line follows if that helped.    |
+| `still stuck after 20 attempts`              | From here on, only one attempt an hour is logged.                             |
+| `gave up after 20 failed attempts`           | Retry Forever is off. The room is left alone until it plays or Airfoil restarts. |
 | `not reconnected`                            | Nothing was changed. The line gives the reason.                               |
 | `turned off in the meantime`                 | Airfoil no longer had the room connected, so nothing was changed.             |
+| `turned on again before the app did it`      | You connected the room yourself while the app had it off.                     |
 | `made no new connection`                     | The reconnect had no effect. The room is probably still silent.               |
 | `did not connect it again`                   | The room may be off. Turn it on in Airfoil if it is.                          |
 | `Airfoil quit during the reconnect`          | Nothing more was done, and Airfoil was not started again.                     |
@@ -118,7 +158,11 @@ Trash. The log stays in `~/Library/Logs/airfoil-reconnect`.
 ## Limitations
 
 - When the app starts while Airfoil is already playing, it can't know what happened before. It may
-  then reconnect a room you had stopped in the Sonos app, up to three times.
+  then start a room that you had stopped in the Sonos app.
+- A room that connects while the music is paused may look stuck. The app then keeps reconnecting it until
+  something plays. Turn the room off in Airfoil if that bothers you.
+- Only Sonos speakers that Airfoil reaches over AirPlay are checked. The app never touches other
+  speakers, because it can't ask them whether they are playing.
 - Only IPv4 connections are seen.
 
 ## Development
@@ -141,4 +185,4 @@ version in `Info.plist`.
 
 ## License
 
-[MIT](LICENSE). This project is not affiliated with Rogue Amoeba or Sonos.
+[MIT](LICENSE)

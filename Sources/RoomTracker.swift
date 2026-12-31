@@ -28,10 +28,10 @@ struct RoomReading: Equatable, Sendable {
 /// system uptime, which stands still while the Mac sleeps.
 struct RoomTracker {
     struct Limits {
-        /// How long a session must have been watched before it can count as stuck.
+        /// How long a session that the app didn't open must have been watched before it can count as
+        /// stuck. `RetryStep` has the times for the others.
         var grace: TimeInterval = 8
         var stoppedReadings = 3
-        var maxAttempts = 3
         /// How long after connecting a session is read on every poll rather than now and then.
         var closeWatch: TimeInterval = 60
         var closeInterval: TimeInterval = 1
@@ -55,9 +55,16 @@ struct RoomTracker {
 
     private enum Phase {
         case waiting
-        /// Still read now and then, so that the room gets its attempts back once it plays.
+        /// Out of tries. Still read now and then, because the room may play or get more tries.
+        case gaveUp
+        /// Still read now and then, so that the room gets its tries back once it plays.
         case leftAlone
         case played
+    }
+
+    private struct Tries {
+        var count = 0
+        var lastAt: TimeInterval = 0
     }
 
     private struct Session {
@@ -71,16 +78,19 @@ struct RoomTracker {
     }
 
     let limits: Limits
+    /// Turning this on also gives the rooms that were given up on more tries.
+    var retriesForever: Bool
     private var sessions: [AirPlaySession: Session] = [:]
-    private var attempts: [String: Int] = [:]
+    private var tries: [String: Tries] = [:]
     /// Sessions that an attempt opened and that have neither played nor been given up on.
     private var reconnected: Set<AirPlaySession> = []
     private var sawFirstUpdate: Bool
 
     /// Pass `airfoilWasRunning` when Airfoil was up before tracking began, so sessions in the first
     /// update may be older than they look.
-    init(limits: Limits = Limits(), airfoilWasRunning: Bool) {
+    init(limits: Limits = Limits(), retriesForever: Bool = true, airfoilWasRunning: Bool) {
         self.limits = limits
+        self.retriesForever = retriesForever
         sawFirstUpdate = !airfoilWasRunning
     }
 
@@ -117,7 +127,7 @@ struct RoomTracker {
         switch reading.state {
         case .playing(let source) where source.contains("airplay:"):
             session.phase = .played
-            attempts[reading.room.mac] = nil
+            tries[reading.room.mac] = nil
             let wasFixed = reconnected.remove(key) != nil
             return .playing(after: session.openedBefore ? nil : now - session.firstSeen, wasFixed: wasFixed)
 
@@ -127,10 +137,17 @@ struct RoomTracker {
             return nil
 
         case .stopped(let source):
-            guard session.phase == .waiting else { return nil }
+            guard session.phase == .waiting || session.phase == .gaveUp else { return nil }
             session.stoppedInARow += 1
-            let watchedFor = now - session.firstSeen
-            guard watchedFor >= limits.grace, session.stoppedInARow >= limits.stoppedReadings else { return nil }
+            let tried = tries[reading.room.mac] ?? Tries()
+            let wasTried = reconnected.contains(key) || tried.lastAt > session.firstSeen
+            // After the last attempt, giving up comes as soon as another one would have.
+            let next = retriesForever ? tried.count + 1 : min(tried.count + 1, RetryStep.limit)
+            let patience = wasTried ? RetryStep(attempt: next).patience : limits.grace
+            let silentFor = session.phase == .gaveUp ? .infinity : now - max(session.firstSeen, tried.lastAt)
+            guard silentFor >= min(patience, limits.grace), session.stoppedInARow >= limits.stoppedReadings
+            else { return nil }
+            // The source can be gone again by the time a long patience is over.
             if source.contains("airplay:") {
                 session.phase = .leftAlone
                 return .stoppedAfterStarting
@@ -140,23 +157,39 @@ struct RoomTracker {
                 session.phase = .leftAlone
                 return .followsAnotherRoom
             }
-            let used = attempts[reading.room.mac, default: 0]
-            guard used < limits.maxAttempts else {
-                session.phase = .leftAlone
+            guard silentFor >= patience else { return nil }
+            guard retriesForever || tried.count < RetryStep.limit else {
+                if session.phase == .gaveUp { return nil }
+                session.phase = .gaveUp
                 reconnected.remove(key)
-                return .gaveUp(attempts: used)
+                return .gaveUp(attempts: tried.count)
             }
-            return .stuck(watchedFor: watchedFor, attempt: used + 1)
+            session.phase = .waiting
+            return .stuck(watchedFor: now - session.firstSeen, attempt: tried.count + 1)
         }
     }
 
     /// Counts one try at reconnecting `room`. The count returns to zero once the room plays. If the
     /// session survived the try, it needs a new run of stopped readings before it is stuck again.
     /// `opened` is the session the try gave the room, if any.
-    mutating func countAttempt(_ room: Room, on key: AirPlaySession, opened: AirPlaySession?) {
-        attempts[room.mac, default: 0] += 1
+    mutating func countAttempt(
+        _ room: Room, on key: AirPlaySession, opened: AirPlaySession?, now: TimeInterval
+    ) {
+        tries[room.mac, default: Tries()].count += 1
+        tries[room.mac]?.lastAt = now
         sessions[key]?.stoppedInARow = 0
         if let opened { reconnected.insert(opened) }
+    }
+
+    /// How many tries `room` has had since it last played.
+    func attempts(for room: Room) -> Int {
+        tries[room.mac]?.count ?? 0
+    }
+
+    /// Whether `room` has had attempts and gets another one if this session of it stays silent.
+    func isRetrying(_ room: Room, on key: AirPlaySession) -> Bool {
+        let count = attempts(for: room)
+        return count > 0 && (retriesForever || count < RetryStep.limit) && sessions[key]?.phase == .waiting
     }
 
     mutating func leaveAlone(_ key: AirPlaySession) {

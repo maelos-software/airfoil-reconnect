@@ -9,7 +9,7 @@ private let firstOpened = AirPlaySession(localPort: 51001, address: "10.0.0.1")
 private let secondOpened = AirPlaySession(localPort: 51002, address: "10.0.0.1")
 
 /// An Airfoil with two connected speakers and its own clock. All times are seconds since the
-/// reconnect began. The clock moves only while the reconnector pauses.
+/// reconnect began. The clock moves only while the reconnector sleeps.
 @MainActor
 private final class FakeAirfoil: SpeakerControl {
     struct Failure: Error, CustomStringConvertible {
@@ -30,6 +30,7 @@ private final class FakeAirfoil: SpeakerControl {
     /// Seconds from a connect until its session opens, nil when none ever does.
     var sessionDelay: TimeInterval? = 0.5
     var isConnectedFails: (TimeInterval) -> Bool = { _ in false }
+    var hurryFrom = TimeInterval.infinity
 
     private(set) var now: TimeInterval = 0
     private(set) var hasQuit = false
@@ -46,13 +47,14 @@ private final class FakeAirfoil: SpeakerControl {
     var targetIsOn: Bool { speakers[target]!.isOn }
     var bystanderIsUntouched: Bool { speakers[bystander]!.isOn && speakers[bystander]!.sessions.contains(bystanderSession) }
 
-    func reconnect() async -> Reconnector.Outcome {
+    func reconnect(pause: TimeInterval = 3) async -> Reconnector.Outcome {
         await Reconnector(
             airfoil: self,
             openSessions: { self.hasQuit ? nil : self.speakers.values.reduce(into: []) { $0.formUnion($1.sessions) } },
             uptime: { 5000 + self.now },
-            pause: { self.advance($0) }
-        ).reconnect(target, session: stuckSession)
+            sleep: { self.advance($0) },
+            isInHurry: { self.now >= self.hurryFrom }
+        ).reconnect(target, session: stuckSession, pause: pause)
     }
 
     func advance(_ interval: TimeInterval) {
@@ -129,14 +131,16 @@ private final class FakeAirfoil: SpeakerControl {
 }
 
 private extension Runner {
-    /// Whether connects went out about 3 s after the disconnect and then about every 10 s until
+    /// Whether connects went out `pause` seconds after the disconnect and then about every 10 s until
     /// about 30 s after that.
-    mutating func repeatedConnects(_ times: [TimeInterval], _ name: String, line: UInt = #line) {
+    mutating func repeatedConnects(
+        _ times: [TimeInterval], pause: TimeInterval, _ name: String, line: UInt = #line
+    ) {
         let gaps = zip(times.dropFirst(), times).map { $0 - $1 }
-        let isRepeated = times.first.map { (2.5...3.5).contains($0) } == true
+        let isRepeated = times.first.map { abs($0 - pause) <= 0.5 } == true
             && times.count >= 3
             && gaps.allSatisfy { (9...11).contains($0) }
-            && times.last.map { $0 <= 34 } == true
+            && times.last.map { $0 <= pause + 31 } == true
         if !isRepeated { print("  connects sent at \(times)") }
         check(isRepeated, name, line: line)
     }
@@ -196,16 +200,58 @@ func testReconnector(_ t: inout Runner) async {
         airfoil.at(5) { airfoil.openSession(bystander) }
         t.equal(await airfoil.reconnect(), .noNewSession(nil),
                 "reconnect: neither 'connected' nor a new session of another speaker is success")
-        t.check((32...35).contains(airfoil.now), "reconnect: gives up about 30 s after the gap")
+        t.check((32...35).contains(airfoil.now), "reconnect: gives up about 30 s after the pause")
     }
 
-    // MARK: user reconnects during the gap
+    // MARK: length of the pause
+
+    for (hurryFrom, connectAt, name) in [
+        (.infinity, 10, "no hurry"), (0, 3, "hurry from the start"), (6, 6, "hurry in the middle"),
+    ] as [(TimeInterval, TimeInterval, String)] {
+        let airfoil = FakeAirfoil()
+        airfoil.hurryFrom = hurryFrom
+        t.equal(await airfoil.reconnect(pause: 10), .reconnected(firstOpened), "pause of 10 s, \(name): reconnects")
+        t.equal(airfoil.connectTimes.count, 1, "pause of 10 s, \(name): one connect")
+        t.check(airfoil.connectTimes.allSatisfy { abs($0 - connectAt) <= 0.5 },
+                "pause of 10 s, \(name): connects after about \(connectAt) s")
+    }
+    do {
+        let airfoil = FakeAirfoil()
+        airfoil.hurryFrom = 0
+        _ = await airfoil.reconnect(pause: 3)
+        t.equal(airfoil.connectTimes, [3], "pause of 3 s: a hurry doesn't shorten it")
+    }
+    do {
+        let airfoil = FakeAirfoil()
+        airfoil.hurryFrom = 6
+        airfoil.connectsIgnored = .max
+        t.equal(await airfoil.reconnect(pause: 10), .leftDisconnected(nil), "hurry, connects ignored: says it is disconnected")
+        t.check((39...42).contains(airfoil.now), "hurry, connects ignored: last try 30 s after the planned end of the pause")
+        t.equal(airfoil.connectTimes.last, airfoil.now, "hurry, connects ignored: one last connect")
+    }
+
+    // MARK: user reconnects during the pause
+
+    do {
+        let airfoil = FakeAirfoil()
+        airfoil.at(4) { airfoil.turnOn(target) }
+        t.equal(await airfoil.reconnect(pause: 10), .connectedByHand, "by hand in a long pause: the app opened nothing")
+        t.check(airfoil.now <= 5.5, "by hand in a long pause: noticed right away")
+        t.equal(airfoil.connectTimes, [], "by hand in a long pause: no connect on top")
+    }
 
     do {
         let airfoil = FakeAirfoil()
         airfoil.at(1) { airfoil.turnOn(target) }
-        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "by hand: the user's new session counts")
+        t.equal(await airfoil.reconnect(), .connectedByHand, "by hand: the app opened nothing")
         t.equal(airfoil.connectTimes, [], "by hand: no connect on top of the user's")
+    }
+    do {
+        let airfoil = FakeAirfoil()
+        airfoil.connectsIgnored = 1
+        airfoil.at(6) { airfoil.turnOn(target) }
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened),
+                "after the app sent a connect: a new session counts as reconnected")
     }
 
     // MARK: connect fails or has no effect
@@ -223,18 +269,21 @@ func testReconnector(_ t: inout Runner) async {
         airfoil.connectsThatFail = 1
         t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "connect failed once: the second one works")
     }
-    do {
+    for pause in [3.0, 10] {
         let airfoil = FakeAirfoil()
         airfoil.connectsIgnored = .max
-        t.equal(await airfoil.reconnect(), .leftDisconnected(nil), "connect always ignored: says it is disconnected")
-        t.repeatedConnects(airfoil.connectTimes, "connect always ignored: repeated about every 10 s")
-        t.check((32...35).contains(airfoil.now), "connect always ignored: gives up about 30 s after the gap")
+        t.equal(await airfoil.reconnect(pause: pause), .leftDisconnected(nil),
+                "connect always ignored, pause \(pause) s: says it is disconnected")
+        t.repeatedConnects(airfoil.connectTimes, pause: pause,
+                           "connect always ignored, pause \(pause) s: repeated about every 10 s")
+        t.check((pause + 29...pause + 32).contains(airfoil.now),
+                "connect always ignored, pause \(pause) s: gives up about 30 s after the pause")
     }
     do {
         let airfoil = FakeAirfoil()
         airfoil.connectsThatFail = .max
         t.equal(await airfoil.reconnect(), .leftDisconnected("connect failed"), "connect always fails: says why")
-        t.repeatedConnects(airfoil.connectTimes, "connect always fails: repeated about every 10 s")
+        t.repeatedConnects(airfoil.connectTimes, pause: 3, "connect always fails: repeated about every 10 s")
     }
     do {
         let airfoil = FakeAirfoil()
@@ -259,16 +308,20 @@ func testReconnector(_ t: inout Runner) async {
         t.check(airfoil.targetIsOn, "disconnect refused: the speaker stays on")
     }
     for fails in [false, true] {
-        var leftOff: [TimeInterval] = []
-        for delay in stride(from: 0.5, through: 33, by: 0.5) {
-            let airfoil = FakeAirfoil()
-            airfoil.disconnectFails = fails
-            airfoil.disconnectDelay = delay
-            _ = await airfoil.reconnect()
-            airfoil.advance(60)
-            if !airfoil.targetIsOn { leftOff.append(delay) }
+        for (pause, hurryFrom) in [(3, .infinity), (10, .infinity), (10, 6)] as [(TimeInterval, TimeInterval)] {
+            var leftOff: [TimeInterval] = []
+            for delay in stride(from: 0.5, through: pause + 30, by: 0.5) {
+                let airfoil = FakeAirfoil()
+                airfoil.disconnectFails = fails
+                airfoil.disconnectDelay = delay
+                airfoil.hurryFrom = hurryFrom
+                _ = await airfoil.reconnect(pause: pause)
+                airfoil.advance(60)
+                if !airfoil.targetIsOn { leftOff.append(delay) }
+            }
+            t.equal(leftOff, [],
+                    "disconnect lands late (error: \(fails), pause \(pause) s, hurry from \(hurryFrom) s): never left off")
         }
-        t.equal(leftOff, [], "disconnect up to 33 s late (error: \(fails)): never left off")
     }
     do {
         let airfoil = FakeAirfoil()

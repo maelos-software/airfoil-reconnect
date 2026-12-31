@@ -29,6 +29,7 @@ enum AirfoilReconnectTests {
     @MainActor
     static func main() async {
         var t = Runner()
+        testRetryStep(&t)
         testRoomTracker(&t)
         testSonosReply(&t)
         testOverview(&t)

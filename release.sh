@@ -25,8 +25,19 @@ if ((publish)); then
         echo "error: commit and push everything to main first" >&2
         exit 1
     fi
-    if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
-        echo "error: $tag exists already; raise the version in Info.plist" >&2
+    if gh release view "$tag" >/dev/null 2>&1; then
+        echo "error: $tag has a release or a draft already; raise the version in Info.plist or" \
+            "delete the draft" >&2
+        exit 1
+    fi
+    # A run that failed after pushing the tag can be repeated for the same commit.
+    tagged="$(git ls-remote origin "refs/tags/$tag" | cut -f 1)"
+    if [[ -n $tagged && $tagged != "$commit" ]]; then
+        echo "error: the tag $tag names another commit; raise the version in Info.plist" >&2
+        exit 1
+    fi
+    if [[ $(gh api "repos/{owner}/{repo}/immutable-releases" --jq .enabled) != true ]]; then
+        echo "error: turn on immutable releases in the repository's settings first" >&2
         exit 1
     fi
 fi
@@ -63,5 +74,23 @@ if ((publish)); then
         echo "error: main has moved on since the build; not published" >&2
         exit 1
     fi
-    gh release create "$tag" "$zip" --target "$commit" --title "$version" --generate-notes
+    # GitHub's notes credit every pull request already, so the "New Contributors" section goes.
+    notes="$(gh api "repos/{owner}/{repo}/releases/generate-notes" -f tag_name="$tag" \
+        -f target_commitish="$commit" --jq .body |
+        awk '/^## New Contributors/ { skip = 1; next }
+            skip && /^(## |\*\*Full Changelog\*\*)/ { skip = 0 } !skip')"
+    # A release takes over a tag that exists already, whatever commit it names. Pushing the tag first
+    # fails if somebody else has made one for another commit.
+    git push --quiet origin "$commit:refs/tags/$tag"
+    # Uploads the zip to a draft and then publishes it. From then on GitHub locks the zip and the tag.
+    gh release create "$tag" "$zip" --verify-tag --title "$version" --notes "$notes"
+    # GitHub signs the release a moment after it is published.
+    for _ in $(seq 1 12); do
+        if gh release verify "$tag" && gh release verify-asset "$tag" "$zip"; then
+            exit 0
+        fi
+        sleep 5
+    done
+    echo "error: $tag is published, but GitHub's signature on it could not be verified" >&2
+    exit 1
 fi

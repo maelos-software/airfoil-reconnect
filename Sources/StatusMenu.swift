@@ -1,7 +1,7 @@
 import AppKit
 import ServiceManagement
 
-/// The menu bar item with the state of the rooms and the two preferences.
+/// The menu bar item with the state of the rooms and the preferences.
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
     private let watcher: Watcher
@@ -53,16 +53,18 @@ final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
         }
         menu.addItem(.separator())
         add("Reconnect Stuck Rooms", #selector(toggleReconnecting), isChecked: overview.isOn)
+        add("Retry Forever", #selector(toggleRetrying), isChecked: overview.retriesForever, isEnabled: overview.isOn)
         add("Open at Login", #selector(toggleLoginItem), isChecked: SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
         add("Show Log", #selector(showLog))
         add("Quit", #selector(quit))
     }
 
-    private func add(_ title: String, _ action: Selector, isChecked: Bool = false) {
+    private func add(_ title: String, _ action: Selector, isChecked: Bool = false, isEnabled: Bool = true) {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
         item.state = isChecked ? .on : .off
+        item.isEnabled = isEnabled
         menu.addItem(item)
     }
 
@@ -93,6 +95,10 @@ final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
 
     @objc private func toggleReconnecting() {
         watcher.setOn(!watcher.overview.isOn)
+    }
+
+    @objc private func toggleRetrying() {
+        watcher.setRetriesForever(!watcher.overview.retriesForever)
     }
 
     @objc private func toggleLoginItem() {

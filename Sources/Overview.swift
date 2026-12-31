@@ -21,6 +21,7 @@ struct Overview: Equatable {
     /// Nil until the user has answered macOS's prompt.
     var mayControlAirfoil: Bool?
     var isOn = true
+    var retriesForever = true
     var reconnecting: Room?
     var rooms: [RoomLine] = []
     /// Connected speakers that have never answered. Airfoil's other AirPlay devices don't count.
@@ -59,13 +60,25 @@ struct Overview: Equatable {
         return "Fixed \(lastFix.room) " + (isToday ? "at \(time)" : "on \(day) at \(time)")
     }
 
-    static func text(for state: RoomReading.State, isReconnecting: Bool, gaveUp: Bool) -> String {
-        if isReconnecting { return "Reconnecting" }
+    /// How far the app has come with a stuck room.
+    enum Rescue: Equatable {
+        case reconnecting
+        case betweenTries
+        case gaveUp
+    }
+
+    static func text(for state: RoomReading.State, rescue: Rescue?) -> String {
+        if rescue == .reconnecting { return "Reconnecting" }
         switch state {
         case .playing(let source): return source.contains("airplay:") ? "Playing" : "Playing something else"
         case .stopped(let source) where source.contains("airplay:"): return "Stopped"
         case .stopped(let source) where source.hasPrefix("x-rincon:"): return "Grouped"
-        case .stopped: return gaveUp ? "Gave up" : "Not playing"
+        case .stopped:
+            switch rescue {
+            case .betweenTries: return "Retrying"
+            case .gaveUp: return "Gave up"
+            default: return "Not playing"
+            }
         case .other("PAUSED_PLAYBACK"): return "Paused"
         case .other("TRANSITIONING"): return "Starting"
         case .other: return "Not playing"

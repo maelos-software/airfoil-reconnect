@@ -70,25 +70,31 @@ func testOverview(_ t: inout Runner) {
     let airPlay = "x-sonos-vli:RINCON_02005EAB12CD01400:1,airplay:0123456789ab"
     let group = "x-rincon:RINCON_02005EAB34EF01400"
     let queue = "x-rincon-queue:RINCON_02005EAB12CD01400#0"
-    for (state, gaveUp, expected) in [
-        (.playing(source: airPlay), false, "Playing"),
-        (.playing(source: airPlay), true, "Playing"),
-        (.playing(source: queue), false, "Playing something else"),
-        (.playing(source: ""), false, "Playing something else"),
-        (.stopped(source: airPlay), true, "Stopped"),
-        (.stopped(source: group), true, "Grouped"),
-        (.stopped(source: queue), false, "Not playing"),
-        (.stopped(source: ""), false, "Not playing"),
-        (.stopped(source: ""), true, "Gave up"),
-        (.other("PAUSED_PLAYBACK"), false, "Paused"),
-        (.other("TRANSITIONING"), false, "Starting"),
-    ] as [(RoomReading.State, Bool, String)] {
-        t.equal(Overview.text(for: state, isReconnecting: false, gaveUp: gaveUp), expected,
-                "room text: \(state), gave up: \(gaveUp)")
-        t.equal(Overview.text(for: state, isReconnecting: true, gaveUp: gaveUp), "Reconnecting",
-                "room text: reconnecting wins over \(state), gave up: \(gaveUp)")
+    for (state, expected) in [
+        (.playing(source: airPlay), "Playing"),
+        (.playing(source: queue), "Playing something else"),
+        (.playing(source: ""), "Playing something else"),
+        (.stopped(source: airPlay), "Stopped"),
+        (.stopped(source: group), "Grouped"),
+        (.other("PAUSED_PLAYBACK"), "Paused"),
+        (.other("TRANSITIONING"), "Starting"),
+    ] as [(RoomReading.State, String)] {
+        for rescue in [nil, .betweenTries, .gaveUp] as [Overview.Rescue?] {
+            t.equal(Overview.text(for: state, rescue: rescue), expected,
+                    "room text: \(state), rescue: \(String(describing: rescue))")
+        }
+        t.equal(Overview.text(for: state, rescue: .reconnecting), "Reconnecting",
+                "room text: reconnecting wins over \(state)")
     }
-    let unknown = Overview.text(for: .other("MADE_UP_STATE"), isReconnecting: false, gaveUp: false)
+    for source in ["", queue] {
+        for (rescue, expected) in [
+            (nil, "Not playing"), (.betweenTries, "Retrying"), (.gaveUp, "Gave up"), (.reconnecting, "Reconnecting"),
+        ] as [(Overview.Rescue?, String)] {
+            t.equal(Overview.text(for: .stopped(source: source), rescue: rescue), expected,
+                    "room text: stopped with the source '\(source)', rescue: \(String(describing: rescue))")
+        }
+    }
+    let unknown = Overview.text(for: .other("MADE_UP_STATE"), rescue: nil)
     t.check(!unknown.isEmpty && !unknown.contains("_") && unknown != unknown.uppercased(),
             "room text: an unknown state is never a raw code")
 }

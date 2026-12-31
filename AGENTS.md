@@ -35,11 +35,11 @@ Someone may be listening on the machine you work on.
 
 ## How this project works
 
-- `RoomTracker` decides from the readings which session failed to start. `Reconnector` runs the
-  disconnect and the connect. `Overview` holds what the menu says. They take the time and the state
-  of the Mac from the caller, so they can be tested. `Watcher` connects them to the real Airfoil and
-  speakers, and `StatusMenu` draws the menu. Those two have no tests, so put new decisions in the
-  other three.
+- `RoomTracker` decides from the readings which session failed to start, and `RetryStep` how long to
+  wait between attempts. `Reconnector` runs the disconnect and the connect. `Overview` holds what the
+  menu says. They take the time and the state of the Mac from the caller, so they can be tested.
+  `Watcher` connects them to the real Airfoil and speakers, and `StatusMenu` draws the menu. Those two
+  have no tests, so put new decisions in the others.
 - Once `Reconnector` has asked for a disconnect, the room must end up connected or with a connect
   sent, whatever fails. Only Airfoil quitting ends that duty.
 - Only a session that was never seen playing may be reconnected. A room the user paused or stopped
@@ -53,8 +53,14 @@ Someone may be listening on the machine you work on.
 - Use made-up MAC addresses, room names and IP addresses in tests and docs.
 - The app runs on macOS 14.4 and later. The compiler doesn't notice an SF Symbol that is newer than
   that, and the menu bar item vanishes without an image, so `MenuBarIcon` draws its own.
+- `docs/menu-light.png` and `docs/menu-dark.png` show the menu with made-up rooms. Take new ones when
+  the menu changes, on GitHub's page colors `#ffffff` and `#0d1117`.
 - After changing `Icon/AppIcon.svg`, run `Icon/make-icns.sh` and keep `MenuBarIcon` in line with it.
-- For a release, raise both version strings in `Info.plist`.
+- For a release, raise both version strings in `Info.plist`, push, wait for CI and run `./release.sh`
+  with `--publish`. Releases are built and signed on the maintainer's Mac, never in CI. GitHub locks a
+  published release, so a mistake needs a new version.
+- Pin every GitHub action to a commit, with its version in a comment, so that Dependabot can update it.
+  Run `actionlint` and `zizmor .github` after changing a workflow.
 
 ## Shared rules
 

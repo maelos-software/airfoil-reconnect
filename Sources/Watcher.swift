@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class Watcher {
     private static let isOnKey = "reconnectsStuckRooms"
+    private static let retriesForeverKey = "retriesForever"
 
     private(set) var overview = Overview() {
         didSet { if overview != oldValue { onChange() } }
@@ -25,15 +26,25 @@ final class Watcher {
 
     init(dryRun: Bool) {
         self.dryRun = dryRun
-        UserDefaults.standard.register(defaults: [Self.isOnKey: true])
+        UserDefaults.standard.register(defaults: [Self.isOnKey: true, Self.retriesForeverKey: true])
         overview.isOn = dryRun || UserDefaults.standard.bool(forKey: Self.isOnKey)
+        overview.retriesForever = UserDefaults.standard.bool(forKey: Self.retriesForeverKey)
     }
 
     func setOn(_ isOn: Bool) {
         UserDefaults.standard.set(isOn, forKey: Self.isOnKey)
         overview.isOn = isOn
         onlyLogged = []
+        showRooms()
         log("reconnecting turned \(isOn ? "on" : "off")")
+    }
+
+    func setRetriesForever(_ isOn: Bool) {
+        UserDefaults.standard.set(isOn, forKey: Self.retriesForeverKey)
+        overview.retriesForever = isOn
+        tracker.retriesForever = isOn
+        showRooms()
+        log("retrying forever turned \(isOn ? "on" : "off")")
     }
 
     /// Reads every connected room, for a menu that is being looked at. Rooms that have played are not
@@ -58,7 +69,7 @@ final class Watcher {
         while true {
             if let airfoil = Airfoil.running() {
                 log("watching Airfoil (pid \(airfoil.pid))")
-                tracker = RoomTracker(airfoilWasRunning: isFirst)
+                tracker = RoomTracker(retriesForever: overview.retriesForever, airfoilWasRunning: isFirst)
                 self.airfoil = airfoil
                 overview.airfoilIsRunning = true
                 await requestPermission(airfoil)
@@ -98,17 +109,22 @@ final class Watcher {
                 if case .stuck = record(answer, for: session) { stuck.append(session) }
             }
             showRooms()
-            if let first = stuck.first {
+            // One room at a time, starting with the one that has had the fewest tries. The others are
+            // read again before their turn.
+            if let first = stuck.min(by: { attempts(for: $0) < attempts(for: $1) }) {
                 await requestPermission(airfoil)
                 if let reason = reasonToOnlyLog {
                     for session in stuck { logOnly(session, reason) }
                 } else {
-                    // One room at a time. The others are read again before their turn.
                     await reconnect(first, airfoil)
                 }
             }
             try? await Task.sleep(for: .seconds(tracker.delayUntilNextPoll(now: uptime())))
         }
+    }
+
+    private func attempts(for session: AirPlaySession) -> Int {
+        rooms[session].map { tracker.attempts(for: $0) } ?? 0
     }
 
     private var reasonToOnlyLog: String? {
@@ -134,8 +150,14 @@ final class Watcher {
               let earlier = Connections.airPlaySessions(of: airfoil.pid)
         else { return }
         let room = reading.room
-        let progress = "attempt \(attempt) of \(tracker.limits.maxAttempts)"
-        log("\(room.name): stuck, connected but not playing after \(seconds(watchedFor))")
+        let progress = "attempt \(attempt)" + (overview.retriesForever ? "" : " of \(RetryStep.limit)")
+        let isLogged = RetryStep.isLogged(attempt: attempt)
+        if isLogged { log("\(room.name): stuck, connected but not playing after \(seconds(watchedFor))") }
+        if attempt == RetryStep.limit + 1 {
+            log("\(room.name): still stuck after \(attempt - 1) attempts, trying once a minute from now on "
+                + "and logging one attempt an hour")
+        }
+        var opened: AirPlaySession?
         do {
             let speaker = try airfoil.speaker(for: room)
             overview.reconnecting = room
@@ -144,21 +166,29 @@ final class Watcher {
                 airfoil: airfoil,
                 openSessions: { Connections.airPlaySessions(of: airfoil.pid) ?? (airfoil.isRunning ? earlier : nil) },
                 uptime: uptime,
-                pause: { try? await Task.sleep(for: .seconds($0)) }
+                sleep: { try? await Task.sleep(for: .seconds($0)) },
+                isInHurry: { self.afterReconnect != nil || !self.overview.isOn }
             )
-            let outcome = await reconnector.reconnect(speaker, session: session)
-            report(outcome, room, progress)
+            let outcome = await reconnector.reconnect(
+                speaker, session: session, pause: RetryStep(attempt: attempt).pause
+            )
             overview.reconnecting = nil
-            afterReconnect?()
             switch outcome {
-            case .alreadyDisconnected: tracker.leaveAlone(session)
-            case .reconnected(let opened): tracker.countAttempt(room, on: session, opened: opened)
-            default: tracker.countAttempt(room, on: session, opened: nil)
+            case .reconnected, .noNewSession, .notTried: if isLogged { report(outcome, room, progress) }
+            // These end the attempts, so the log always says so.
+            default: report(outcome, room, progress)
+            }
+            afterReconnect?()
+            if case .reconnected(let new) = outcome { opened = new }
+            if outcome == .alreadyDisconnected {
+                tracker.leaveAlone(session)
+                showRooms()
+                return
             }
         } catch {
-            tracker.countAttempt(room, on: session, opened: nil)
-            log("\(room.name): not reconnected (\(progress)): \(error)")
+            if isLogged { log("\(room.name): not reconnected (\(progress)): \(error)") }
         }
+        tracker.countAttempt(room, on: session, opened: opened, now: uptime())
         showRooms()
     }
 
@@ -182,7 +212,8 @@ final class Watcher {
         case .unreadable where answer == .none:
             log("\(name): no answer, check whether this app is allowed under "
                 + "System Settings > Privacy & Security > Local Network")
-        case .unreadable, .stuck: break
+        case .unreadable: break
+        case .stuck: gaveUp.remove(session)
         }
         return event
     }
@@ -191,6 +222,7 @@ final class Watcher {
         func because(_ problem: String?) -> String { problem.map { ": \($0)" } ?? "" }
         switch outcome {
         case .reconnected: log("\(room.name): reconnected (\(progress))")
+        case .connectedByHand: log("\(room.name): turned on again before the app did it")
         case .alreadyDisconnected: log("\(room.name): turned off in the meantime, leaving it alone")
         case .notTried(let problem): log("\(room.name): not reconnected (\(progress)): \(problem)")
         case .noNewSession(let problem):
@@ -260,11 +292,11 @@ final class Watcher {
         var lines = rooms.map { session, room in
             var state = "No answer"
             if case .reading(let reading) = answers[session] {
-                state = Overview.text(
-                    for: reading.state,
-                    isReconnecting: overview.reconnecting == room,
-                    gaveUp: gaveUp.contains(session)
-                )
+                let isRetrying = reasonToOnlyLog == nil && tracker.isRetrying(room, on: session)
+                var rescue: Overview.Rescue? = isRetrying ? .betweenTries : nil
+                if gaveUp.contains(session) { rescue = .gaveUp }
+                if overview.reconnecting == room { rescue = .reconnecting }
+                state = Overview.text(for: reading.state, rescue: rescue)
             }
             return Overview.RoomLine(name: room.name, state: state)
         }
