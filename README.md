@@ -50,6 +50,9 @@ You need Airfoil, a Mac with macOS 14.4 or later and Sonos speakers that support
 | Allow “Airfoil Reconnect” to find devices on local networks?       | To ask your speakers whether they are playing     |
 | “Airfoil Reconnect.app” wants access to control “Airfoil.app”.     | To turn a silent room off and on again            |
 
+You can change both answers in System Settings > Privacy & Security, under Local Network and under
+Automation.
+
 With [Homebrew](https://brew.sh), these commands replace the first two steps. Homebrew asks for the
 `trust` line because the app isn't in its own catalog. Open the app from your Applications folder
 afterwards.
@@ -59,9 +62,6 @@ brew tap maelos-software/tap
 brew trust --cask maelos-software/tap/airfoil-reconnect
 brew install --cask airfoil-reconnect
 ```
-
-You can change both answers in System Settings > Privacy & Security, under Local Network and under
-Automation.
 
 **If a speaker never plays anything from Airfoil,** update its firmware in the Sonos app first. Rogue
 Amoeba describes
