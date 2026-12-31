@@ -35,6 +35,11 @@ struct Overview: Equatable {
         return rooms.isEmpty && silentSpeakers > 0 ? .localNetwork : nil
     }
 
+    /// A hidden icon comes back while a permission is missing, since the app can't do its job then.
+    func showsIcon(isHidden: Bool) -> Bool {
+        !isHidden || missingPermission != nil
+    }
+
     var headline: String {
         guard airfoilIsRunning else { return "Airfoil isn’t running" }
         guard mayControlAirfoil != nil else { return "Waiting for your permission" }
