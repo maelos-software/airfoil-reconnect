@@ -5,9 +5,12 @@
 <h1 align="center">Airfoil Reconnect</h1>
 
 <p align="center">
-  A macOS menu bar app for Sonos speakers that are connected in
-  <a href="https://rogueamoeba.com/airfoil/">Airfoil</a> but play no sound.<br>
-  It notices the silent room and reconnects it over AirPlay until it plays.
+  <b><a href="https://rogueamoeba.com/airfoil/">Airfoil</a> says your Sonos speaker is connected, but there's no sound.</b><br>
+  This little Mac app notices and reconnects it until the music plays.
+</p>
+
+<p align="center">
+  <a href="https://github.com/maelos-software/airfoil-reconnect/releases/latest"><b>Download for Mac</b></a> · free and open source
 </p>
 
 <p align="center">
@@ -17,64 +20,43 @@
   </picture>
 </p>
 
-> **This is an independent project, not an official Airfoil product.** It is not made, endorsed or
-> supported by Rogue Amoeba or Sonos, and neither company is associated with it. Airfoil is a
-> trademark of Rogue Amoeba Software, Inc. Sonos is a trademark of Sonos, Inc. Both names are used here
-> only to say what the app works with. Please don't ask Rogue Amoeba for help with this app.
+You pick a few Sonos rooms in Airfoil and start the music. Most of them play, but the kitchen stays
+silent, even though Airfoil shows it as connected. So you turn the kitchen off and on again in Airfoil,
+sometimes more than once, until it finally plays.
 
-## Connected in Airfoil, but no sound from Sonos
+Airfoil Reconnect does that for you.
 
-When Airfoil sends audio to several Sonos speakers at once, some of them accept the AirPlay connection
-and receive the whole audio stream but stay silent. Airfoil shows them as connected. Turning the room
-off and on again in Airfoil usually brings the sound back, sometimes only after several tries. The app
-does that for you. The cause is unknown, so it works around the fault and doesn't fix it.
+- **It notices by itself.** A room that is still silent about ten seconds after it connects gets
+  reconnected.
+- **It keeps trying** until the room plays, however long that takes.
+- **It leaves everything else alone.** Your other rooms keep playing, and a room you pause or stop
+  yourself stays that way.
+- **You set it up once.** It lives in your menu bar and opens when you log in.
 
-This was seen with Airfoil 5.13.1, macOS 27.3.1 and Sonos firmware 98.1. If a speaker never plays
-anything from Airfoil, update its firmware first. Rogue Amoeba describes
-[a Sonos firmware bug from late 2024](https://rogueamoeba.com/support/knowledgebase/?showArticle=Airfoil-Sonos)
-that newer firmware may fix.
-
-A Sonos speaker says over its local HTTP interface (port 1400) what it is doing. A healthy room
-reports `PLAYING` about a second after Airfoil connects. A stuck room reports `STOPPED` with
-nothing loaded for as long as it is left alone.
+<sub>Airfoil Reconnect is an independent project. It is not made by or associated with Rogue Amoeba, the
+makers of Airfoil, or Sonos. See the [disclaimer](#disclaimer).</sub>
 
 ## Install
 
-You need Airfoil for Mac on macOS 14.4 or later. The app has been tested with Airfoil 5.13.1 on
-macOS 27.3.1.
+You need Airfoil, a Mac with macOS 14.4 or later and Sonos speakers that support AirPlay.
 
-Download the zip from the [latest release](https://github.com/maelos-software/airfoil-reconnect/releases/latest),
-unpack it, move Airfoil Reconnect to your Applications folder and open it.
+1. Download the zip from the
+   [latest release](https://github.com/maelos-software/airfoil-reconnect/releases/latest) and unpack it.
+2. Move Airfoil Reconnect to your Applications folder and open it.
+3. Click **Allow** on both questions that macOS asks. The second one comes once Airfoil is running.
 
-To build it yourself, you need Xcode or the Command Line Tools with a compiler that supports
-Swift 6.
-
-```bash
-git clone https://github.com/maelos-software/airfoil-reconnect.git
-cd airfoil-reconnect
-./install.sh
-```
-
-This builds the app, installs it to `/Applications` and starts it. Run it again after changing the
-source.
-
-### Permissions
-
-macOS asks two questions when the app starts. The second one waits until Airfoil is running.
-
-> Allow “Airfoil Reconnect” to find devices on local networks?
-
-Click **Allow** so the app can ask the speakers what they are doing. Speakers on the same network
-as the Mac can't be reached without it.
-
-> “Airfoil Reconnect.app” wants access to control “Airfoil.app”. Allowing control will provide access
-> to documents and data in “Airfoil.app”, and to perform actions within that app.
-
-Click **Allow** so the app can turn a stuck room off and on again. Without it the app only logs
-stuck rooms.
+| macOS asks                                                         | Why the app needs it                              |
+| ------------------------------------------------------------------ | ------------------------------------------------- |
+| Allow “Airfoil Reconnect” to find devices on local networks?       | To ask your speakers whether they are playing     |
+| “Airfoil Reconnect.app” wants access to control “Airfoil.app”.     | To turn a silent room off and on again            |
 
 You can change both answers in System Settings > Privacy & Security, under Local Network and under
 Automation.
+
+**If a speaker never plays anything from Airfoil,** update its firmware in the Sonos app first. Rogue
+Amoeba describes
+[a Sonos firmware bug from late 2024](https://rogueamoeba.com/support/knowledgebase/?showArticle=Airfoil-Sonos)
+that newer firmware may fix.
 
 ## The menu
 
@@ -90,6 +72,15 @@ dimmed when Airfoil isn't running or reconnecting is turned off.
 - **Show Log** opens `~/Library/Logs/airfoil-reconnect/airfoil-reconnect.log`.
 
 ## How it works
+
+When Airfoil sends audio to several Sonos speakers at once, some of them accept the AirPlay connection
+and receive the whole audio stream but never start playing. This was seen with Airfoil 5.13.1, macOS
+27.3.1 and Sonos firmware 98.1. The cause is unknown, so the app works around the fault and doesn't fix
+it.
+
+A Sonos speaker says over its local HTTP interface (port 1400) what it is doing. A healthy room
+reports `PLAYING` about a second after Airfoil connects. A stuck room reports `STOPPED` with
+nothing loaded for as long as it is left alone.
 
 While Airfoil runs, the app lists Airfoil's AirPlay connections every one or two seconds and asks
 each newly connected room for its state until the room plays. While Airfoil isn't running it only
@@ -167,6 +158,18 @@ Trash. The log stays in `~/Library/Logs/airfoil-reconnect`.
 
 ## Development
 
+To build the app yourself, you need Xcode or the Command Line Tools with a compiler that supports
+Swift 6. This builds it, installs it to `/Applications` and starts it. Run `./install.sh` again after
+changing the source.
+
+```bash
+git clone https://github.com/maelos-software/airfoil-reconnect.git
+cd airfoil-reconnect
+./install.sh
+```
+
+These are the other commands.
+
 ```bash
 ./test.sh                                                                    # run the tests
 ./build.sh                                                                   # build the app in .build/
@@ -182,6 +185,13 @@ whether your terminal may use the local network.
 `./release.sh` builds the app for Apple silicon and Intel, signs it with the maintainer's Developer
 ID and has Apple notarize it. `./release.sh --publish` also uploads it as a GitHub release for the
 version in `Info.plist`.
+
+## Disclaimer
+
+This is an independent project, not an official Airfoil product. It is not made, endorsed or supported
+by Rogue Amoeba or Sonos, and neither company is associated with it. Airfoil is a trademark of Rogue
+Amoeba Software, Inc. Sonos is a trademark of Sonos, Inc. Both names are used here only to say what the
+app works with. Please don't ask Rogue Amoeba for help with this app.
 
 ## License
 
