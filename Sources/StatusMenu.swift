@@ -73,7 +73,8 @@ final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
         add("Open at Login", #selector(toggleLoginItem), isChecked: SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
         add("Show Log", #selector(showLog))
-        add("Hide Menu Bar Icon…", #selector(hideIcon))
+        // While a permission is missing the icon stays, so hiding it would seem to do nothing.
+        add("Hide Menu Bar Icon…", #selector(hideIcon), isEnabled: !isMissingPermission)
         add("Quit", #selector(quit))
     }
 
