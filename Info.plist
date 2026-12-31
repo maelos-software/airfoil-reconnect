@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- build.sh links this into the binary, where macOS looks for the text of the permission prompt. -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>local.airfoil-reconnect</string>
+    <key>CFBundleName</key>
+    <string>airfoil-reconnect</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>It turns a Sonos room off and on again in Airfoil when the room is connected but never starts playing.</string>
+    <!-- Sonos speakers only offer plain HTTP on their local address. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>
