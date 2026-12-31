@@ -11,7 +11,7 @@ protocol SpeakerControl {
 @MainActor
 struct Reconnector {
     enum Outcome: Equatable {
-        case reconnected
+        case reconnected(AirPlaySession)
         /// Airfoil no longer had this session, so nothing was touched.
         case alreadyDisconnected
         /// Airfoil could not say whether the speaker is connected, so nothing was touched.
@@ -55,7 +55,11 @@ struct Reconnector {
         var connectSentAt: TimeInterval?
         while true {
             guard let open = openSessions() else { return .airfoilQuit }
-            if open.contains(where: { $0.address == session.address && !earlier.contains($0) }) { return .reconnected }
+            // While the old session is open, the disconnect may still be coming and take the new one along.
+            if !open.contains(session),
+               let opened = open.first(where: { $0.address == session.address && !earlier.contains($0) }) {
+                return .reconnected(opened)
+            }
 
             let isLastTry = uptime() >= giveUpAt
             let connectIsDue = connectSentAt.map { uptime() - $0 >= Self.retryInterval } ?? true

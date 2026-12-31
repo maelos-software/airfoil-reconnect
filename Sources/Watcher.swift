@@ -1,40 +1,52 @@
 import AppKit
 
-let timestamp: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-    return formatter
-}()
-
-func log(_ message: String) {
-    print("\(timestamp.string(from: Date())) \(message)")
-}
-
-func seconds(_ interval: TimeInterval) -> String {
-    "\(Int(interval.rounded())) s"
-}
-
 /// Watches Airfoil's AirPlay sessions and reconnects the rooms that never start playing.
 @MainActor
 final class Watcher {
+    private static let isOnKey = "reconnectsStuckRooms"
+
+    private(set) var overview = Overview() {
+        didSet { if overview != oldValue { onChange() } }
+    }
+    var onChange: () -> Void = {}
+    /// Called once the reconnect in progress is over. Quitting before that would leave the room off.
+    var afterReconnect: (() -> Void)?
+
     private let dryRun: Bool
     private let sonos = SonosClient()
+    private var airfoil: Airfoil?
+    private var tracker = RoomTracker(airfoilWasRunning: false)
+    private var open: Set<AirPlaySession> = []
+    private var answers: [AirPlaySession: SonosClient.Answer] = [:]
     private var rooms: [AirPlaySession: Room] = [:]
-    private var skippedAddresses: Set<String> = []
-    private var isReconnecting = false
-    private var isStopping = false
+    private var gaveUp: Set<AirPlaySession> = []
+    /// Stuck sessions that were only logged, so that each is logged once.
+    private var onlyLogged: Set<AirPlaySession> = []
 
     init(dryRun: Bool) {
         self.dryRun = dryRun
+        UserDefaults.standard.register(defaults: [Self.isOnKey: true])
+        overview.isOn = dryRun || UserDefaults.standard.bool(forKey: Self.isOnKey)
     }
 
-    /// Ends the process, but not in the middle of a reconnect, which would leave the room off.
-    func stop() {
-        if isReconnecting { isStopping = true } else { exit(0) }
+    func setOn(_ isOn: Bool) {
+        UserDefaults.standard.set(isOn, forKey: Self.isOnKey)
+        overview.isOn = isOn
+        onlyLogged = []
+        log("reconnecting turned \(isOn ? "on" : "off")")
+    }
+
+    /// Reads every connected room, for a menu that is being looked at. Rooms that have played are not
+    /// read otherwise.
+    func refresh() async {
+        guard let airfoil else { return }
+        if overview.mayControlAirfoil == false { await requestPermission(airfoil) }
+        for (session, answer) in await read(Array(open)) { record(answer, for: session) }
+        showRooms()
     }
 
     func run() async {
+        Connections.requestLocalNetworkAccess()
         // Airfoil is an LSUIElement app, so NSWorkspace posts no launch notification for it. The list
         // of running applications does include it.
         let (changes, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
@@ -46,9 +58,17 @@ final class Watcher {
         while true {
             if let airfoil = Airfoil.running() {
                 log("watching Airfoil (pid \(airfoil.pid))")
-                await reportPermission(airfoil)
-                await watch(airfoil, wasRunning: isFirst)
+                tracker = RoomTracker(airfoilWasRunning: isFirst)
+                self.airfoil = airfoil
+                overview.airfoilIsRunning = true
+                await requestPermission(airfoil)
+                await watch(airfoil)
                 log("Airfoil quit")
+                self.airfoil = nil
+                open = []
+                forgetClosed()
+                overview.airfoilIsRunning = false
+                showRooms()
                 // macOS can list the process for a moment after it has gone.
                 try? await Task.sleep(for: .seconds(2))
             } else {
@@ -60,127 +80,111 @@ final class Watcher {
     }
 
     /// Returns when this Airfoil process has quit.
-    private func watch(_ airfoil: Airfoil, wasRunning: Bool) async {
-        var tracker = RoomTracker(airfoilWasRunning: wasRunning)
+    private func watch(_ airfoil: Airfoil) async {
+        // App Nap would stretch the polls and the pause within a reconnect, since the app has no window.
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching the speakers Airfoil plays to"
+        )
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+
         while airfoil.isRunning {
-            if let open = Connections.airPlaySessions(of: airfoil.pid) {
-                tracker.update(open: checkable(open), now: uptime())
-                rooms = rooms.filter { open.contains($0.key) }
+            if let sessions = Connections.airPlaySessions(of: airfoil.pid) {
+                open = sessions
+                forgetClosed()
+                tracker.update(open: sessions, now: uptime())
             }
-            // One room at a time. The others are read again before their turn.
-            var stuck: AirPlaySession?
-            for (session, reading) in await read(tracker.sessionsToRead(now: uptime())) {
-                guard let event = tracker.record(reading, for: session, now: uptime()), let room = reading?.room
-                else { continue }
-                if case .stuck = event { stuck = stuck ?? session } else { report(event, room) }
+            var stuck: [AirPlaySession] = []
+            for (session, answer) in await read(tracker.sessionsToRead(now: uptime())) {
+                if case .stuck = record(answer, for: session) { stuck.append(session) }
             }
-            if let stuck { await reconnect(stuck, airfoil, &tracker) }
+            showRooms()
+            if let first = stuck.first {
+                await requestPermission(airfoil)
+                if let reason = reasonToOnlyLog {
+                    for session in stuck { logOnly(session, reason) }
+                } else {
+                    // One room at a time. The others are read again before their turn.
+                    await reconnect(first, airfoil)
+                }
+            }
             try? await Task.sleep(for: .seconds(tracker.delayUntilNextPoll(now: uptime())))
         }
     }
 
-    private func reconnect(_ session: AirPlaySession, _ airfoil: Airfoil, _ tracker: inout RoomTracker) async {
-        let permission = await airfoil.requestPermission()
+    private var reasonToOnlyLog: String? {
+        if dryRun { return "dry run" }
+        if !overview.isOn { return "reconnecting is turned off" }
+        return overview.mayControlAirfoil == false ? "macOS does not allow this app to control Airfoil" : nil
+    }
+
+    private func logOnly(_ session: AirPlaySession, _ reason: String) {
+        guard let room = rooms[session], onlyLogged.insert(session).inserted else { return }
+        log("\(room.name): stuck, connected but not playing; not reconnected, \(reason)")
+    }
+
+    private func reconnect(_ session: AirPlaySession, _ airfoil: Airfoil) async {
         // Reading the other rooms or answering the permission prompt takes time, in which this room may
-        // have started.
-        guard let reading = await read([session]).first?.1,
-              let event = tracker.record(reading, for: session, now: uptime())
+        // have started or the user may have turned reconnecting off.
+        guard let answer = await read([session]).first?.1,
+              case .stuck(let watchedFor, let attempt) = record(answer, for: session),
+              case .reading(let reading) = answer,
+              reasonToOnlyLog == nil,
+              // Without the list of open sessions a new one can't be told from an old one, so wait for
+              // the next poll. After that, a failed scan counts as no change.
+              let earlier = Connections.airPlaySessions(of: airfoil.pid)
         else { return }
         let room = reading.room
-        guard case .stuck(let watchedFor, let attempt) = event else {
-            report(event, room)
-            return
-        }
-        log("\(room.name): stuck, connected but not playing after \(seconds(watchedFor))")
-        if case .denied = permission {
-            log("\(room.name): not reconnected, macOS does not allow this helper to control Airfoil")
-            tracker.leaveAlone(session)
-            return
-        }
         let progress = "attempt \(attempt) of \(tracker.limits.maxAttempts)"
+        log("\(room.name): stuck, connected but not playing after \(seconds(watchedFor))")
         do {
             let speaker = try airfoil.speaker(for: room)
-            if dryRun {
-                let isConnected = try airfoil.isConnected(speaker)
-                log("\(room.name): dry run, "
-                    + (isConnected ? "would reconnect it (\(progress))" : "Airfoil shows it as off, would leave it"))
-                tracker.leaveAlone(session)
-                return
-            }
-
-            isReconnecting = true
+            overview.reconnecting = room
+            showRooms()
             let reconnector = Reconnector(
                 airfoil: airfoil,
-                openSessions: { Connections.airPlaySessions(of: airfoil.pid) ?? (airfoil.isRunning ? [session] : nil) },
+                openSessions: { Connections.airPlaySessions(of: airfoil.pid) ?? (airfoil.isRunning ? earlier : nil) },
                 uptime: uptime,
                 pause: { try? await Task.sleep(for: .seconds($0)) }
             )
             let outcome = await reconnector.reconnect(speaker, session: session)
-            isReconnecting = false
             report(outcome, room, progress)
-            if isStopping { exit(0) }
-            if outcome == .alreadyDisconnected {
-                tracker.leaveAlone(session)
-            } else {
-                tracker.countAttempt(room, on: session)
+            overview.reconnecting = nil
+            afterReconnect?()
+            switch outcome {
+            case .alreadyDisconnected: tracker.leaveAlone(session)
+            case .reconnected(let opened): tracker.countAttempt(room, on: session, opened: opened)
+            default: tracker.countAttempt(room, on: session, opened: nil)
             }
         } catch {
-            tracker.countAttempt(room, on: session)
+            tracker.countAttempt(room, on: session, opened: nil)
             log("\(room.name): not reconnected (\(progress)): \(error)")
         }
+        showRooms()
     }
 
-    /// Leaves out speakers on the Mac's own network, where a request would bring up a second macOS
-    /// permission prompt.
-    private func checkable(_ open: Set<AirPlaySession>) -> Set<AirPlaySession> {
-        open.filter { session in
-            guard Connections.isOnOwnNetwork(session.address) else { return true }
-            if skippedAddresses.insert(session.address).inserted {
-                log("\(session.address): on this Mac's own network, not checked")
-            }
-            return false
-        }
-    }
-
-    private func read(_ sessions: [AirPlaySession]) async -> [(AirPlaySession, RoomReading?)] {
-        let sonos = sonos
-        let known = rooms
-        var readings: [(AirPlaySession, RoomReading?)] = []
-        await withTaskGroup(of: (AirPlaySession, RoomReading?).self) { group in
-            for session in sessions {
-                group.addTask {
-                    var room = known[session]
-                    if room == nil { room = await sonos.room(at: session.address) }
-                    guard let room, let state = await sonos.state(at: session.address) else { return (session, nil) }
-                    return (session, RoomReading(room: room, state: state))
-                }
-            }
-            for await reading in group { readings.append(reading) }
-        }
-        for case (let session, let reading?) in readings { rooms[session] = reading.room }
-        return readings.sorted { $0.0.localPort < $1.0.localPort }
-    }
-
-    private func reportPermission(_ airfoil: Airfoil) async {
-        switch await airfoil.requestPermission() {
-        case .allowed, .airfoilQuit: break
-        case .denied:
-            log("macOS does not allow this helper to control Airfoil, so stuck rooms are only logged; "
-                + "turn it on in System Settings > Privacy & Security > Automation")
-        case .unknown(let status): log("could not check the permission to control Airfoil (error \(status))")
-        }
-    }
-
-    private func report(_ event: RoomTracker.Event, _ room: Room) {
+    /// Passes an answer to the tracker, then logs and keeps what it means.
+    @discardableResult
+    private func record(_ answer: SonosClient.Answer, for session: AirPlaySession) -> RoomTracker.Event? {
+        var reading: RoomReading?
+        if case .reading(let read) = answer { reading = read }
+        guard let event = tracker.record(reading, for: session, now: uptime()) else { return nil }
+        let name = reading?.room.name ?? session.address
         switch event {
-        case .playing(let after?): log("\(room.name): playing, \(seconds(after)) after it connected")
-        case .playing(nil): log("\(room.name): playing")
+        case .playing(let after, let wasFixed):
+            gaveUp.remove(session)
+            log("\(name): playing" + (after.map { ", \(seconds($0)) after it connected" } ?? ""))
+            if wasFixed { overview.lastFix = .init(room: name, date: Date()) }
         case .gaveUp(let attempts):
-            log("\(room.name): gave up after \(attempts) failed attempts, until it plays or Airfoil restarts")
-        case .stoppedAfterStarting: log("\(room.name): stopped after it had started, leaving it alone")
-        case .followsAnotherRoom: log("\(room.name): follows another room, leaving it alone")
-        case .stuck: break
+            gaveUp.insert(session)
+            log("\(name): gave up after \(attempts) failed attempts, until it plays or Airfoil restarts")
+        case .stoppedAfterStarting: log("\(name): stopped after it had started, leaving it alone")
+        case .followsAnotherRoom: log("\(name): follows another room, leaving it alone")
+        case .unreadable where answer == .none:
+            log("\(name): no answer, check whether this app is allowed under "
+                + "System Settings > Privacy & Security > Local Network")
+        case .unreadable, .stuck: break
         }
+        return event
     }
 
     private func report(_ outcome: Reconnector.Outcome, _ room: Room, _ progress: String) {
@@ -199,34 +203,106 @@ final class Watcher {
         }
     }
 
+    private func requestPermission(_ airfoil: Airfoil) async {
+        // A dry run never controls Airfoil, so it doesn't bother the user with the prompt.
+        if dryRun { return }
+        var permission = await airfoil.requestPermission()
+        // Airfoil is listed as running before it can answer.
+        for _ in 0..<30 {
+            guard case .airfoilQuit = permission, airfoil.isRunning else { break }
+            try? await Task.sleep(for: .seconds(1))
+            permission = await airfoil.requestPermission()
+        }
+        let before = overview.mayControlAirfoil
+        switch permission {
+        case .allowed: overview.mayControlAirfoil = true
+        case .denied:
+            overview.mayControlAirfoil = false
+            if before != false {
+                log("macOS does not allow this app to control Airfoil, so stuck rooms are only logged; "
+                    + "turn it on in System Settings > Privacy & Security > Automation")
+            }
+        case .airfoilQuit where !airfoil.isRunning: break
+        case .airfoilQuit:
+            overview.mayControlAirfoil = before ?? true
+            log("could not check the permission to control Airfoil (Airfoil does not answer)")
+        case .unknown(let status):
+            overview.mayControlAirfoil = before ?? true
+            log("could not check the permission to control Airfoil (error \(status))")
+        }
+    }
+
+    private func read(_ sessions: [AirPlaySession]) async -> [(AirPlaySession, SonosClient.Answer)] {
+        let sonos = sonos
+        let known = rooms
+        var result: [(AirPlaySession, SonosClient.Answer)] = []
+        await withTaskGroup(of: (AirPlaySession, SonosClient.Answer).self) { group in
+            for session in sessions {
+                group.addTask { (session, await sonos.ask(session.address, room: known[session])) }
+            }
+            for await answer in group { result.append(answer) }
+        }
+        for (session, answer) in result where open.contains(session) {
+            answers[session] = answer
+            if case .reading(let reading) = answer { rooms[session] = reading.room }
+        }
+        return result.sorted { $0.0.localPort < $1.0.localPort }
+    }
+
+    private func forgetClosed() {
+        answers = answers.filter { open.contains($0.key) }
+        rooms = rooms.filter { open.contains($0.key) }
+        gaveUp.formIntersection(open)
+        onlyLogged.formIntersection(open)
+    }
+
+    private func showRooms() {
+        var lines = rooms.map { session, room in
+            var state = "No answer"
+            if case .reading(let reading) = answers[session] {
+                state = Overview.text(
+                    for: reading.state,
+                    isReconnecting: overview.reconnecting == room,
+                    gaveUp: gaveUp.contains(session)
+                )
+            }
+            return Overview.RoomLine(name: room.name, state: state)
+        }
+        // Between the disconnect and the new connection the room has no session.
+        if let room = overview.reconnecting, !lines.contains(where: { $0.name == room.name }) {
+            lines.append(.init(name: room.name, state: "Reconnecting"))
+        }
+        overview.rooms = lines.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        overview.silentSpeakers = answers.count { $0.value == .none && rooms[$0.key] == nil }
+    }
+
+    private func seconds(_ interval: TimeInterval) -> String {
+        "\(Int(interval.rounded())) s"
+    }
+
     private func uptime() -> TimeInterval {
         ProcessInfo.processInfo.systemUptime
     }
 
     /// Prints one line per AirPlay session. Needs no permission to control Airfoil.
     static func printStatus() async {
-        guard let airfoil = Airfoil.running(), let open = Connections.airPlaySessions(of: airfoil.pid) else {
+        guard let airfoil = Airfoil.running() else {
             print("Airfoil is not running")
+            return
+        }
+        guard let open = Connections.airPlaySessions(of: airfoil.pid) else {
+            print("Airfoil's connections could not be read")
             return
         }
         if open.isEmpty { print("Airfoil has no AirPlay speaker connected") }
         let sonos = SonosClient()
         for session in open.sorted(by: { $0.localPort < $1.localPort }) {
-            var line = "\(session.address) (local port \(session.localPort)): "
-            if Connections.isOnOwnNetwork(session.address) {
-                line += "on this Mac's own network, not checked"
-            } else if let room = await sonos.room(at: session.address) {
-                line += "\(room.name): "
-                switch await sonos.state(at: session.address) {
-                case .playing: line += "PLAYING"
-                case .stopped(let source): line += "STOPPED, source: \(source.isEmpty ? "none" : source)"
-                case .other(let state): line += state
-                case nil: line += "state unreadable"
-                }
-            } else {
-                line += "not a Sonos speaker or not reachable"
+            let text = switch await sonos.ask(session.address, room: nil) {
+            case .reading(let reading): "\(reading.room.name), \(reading.state)"
+            case .notSonos: "not a Sonos speaker"
+            case .none: "no answer"
             }
-            print(line)
+            print("\(session.address) (local port \(session.localPort)): \(text)")
         }
     }
 }

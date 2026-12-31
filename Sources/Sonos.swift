@@ -2,6 +2,13 @@ import Foundation
 
 /// Reads a Sonos speaker's identity and playback state over its local HTTP interface.
 struct SonosClient: Sendable {
+    enum Answer: Equatable, Sendable {
+        case reading(RoomReading)
+        /// The device is there but has no Sonos interface.
+        case notSonos
+        case none
+    }
+
     private let http: URLSession
 
     init() {
@@ -12,26 +19,29 @@ struct SonosClient: Sendable {
         http = URLSession(configuration: configuration)
     }
 
-    /// The room at `address`, or nil when it isn't a Sonos speaker or doesn't answer.
-    func room(at address: String) async -> Room? {
-        guard let url = URL(string: "http://\(address):1400/status/zp"),
-              let body = await body(of: URLRequest(url: url))
-        else { return nil }
-        return SonosReply.room(fromStatus: body)
+    /// Asks the speaker at `address` what it is doing. Pass its room once that is known.
+    func ask(_ address: String, room known: Room?) async -> Answer {
+        var room = known
+        if room == nil, let url = URL(string: "http://\(address):1400/status/zp") {
+            do {
+                room = SonosReply.room(fromStatus: try await body(of: URLRequest(url: url)))
+            } catch let error as URLError where error.code == .cannotConnectToHost {
+                return .notSonos
+            } catch {}
+        }
+        guard let room, let state = await state(at: address) else { return .none }
+        return .reading(RoomReading(room: room, state: state))
     }
 
-    func state(at address: String) async -> RoomReading.State? {
-        guard let body = await call("GetTransportInfo", at: address) else { return nil }
-        switch SonosReply.text(of: "CurrentTransportState", in: body) {
-        case nil, "": return nil
-        case "PLAYING": return .playing
-        case "STOPPED":
-            guard let media = await call("GetMediaInfo", at: address),
-                  let source = SonosReply.text(of: "CurrentURI", in: media)
-            else { return nil }
-            return .stopped(source: source)
-        case let other?: return .other(other)
-        }
+    private func state(at address: String) async -> RoomReading.State? {
+        guard let transport = await call("GetTransportInfo", at: address),
+              let state = SonosReply.text(of: "CurrentTransportState", in: transport), !state.isEmpty
+        else { return nil }
+        guard state == "PLAYING" || state == "STOPPED" else { return .other(state) }
+        guard let media = await call("GetMediaInfo", at: address),
+              let source = SonosReply.text(of: "CurrentURI", in: media)
+        else { return nil }
+        return state == "PLAYING" ? .playing(source: source) : .stopped(source: source)
     }
 
     private func call(_ action: String, at address: String) async -> Data? {
@@ -48,13 +58,12 @@ struct SonosClient: Sendable {
             <u:\(action) xmlns:u="\(service)"><InstanceID>0</InstanceID></u:\(action)>\
             </s:Body></s:Envelope>
             """.utf8)
-        return await body(of: request)
+        return try? await body(of: request)
     }
 
-    private func body(of request: URLRequest) async -> Data? {
-        guard let (data, response) = try? await http.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200
-        else { return nil }
+    private func body(of request: URLRequest) async throws -> Data {
+        let (data, response) = try await http.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
     }
 }

@@ -4,6 +4,9 @@ private let target = "02005EAB12CD@Living Room"
 private let bystander = "02005EAB34EF@Office"
 private let stuckSession = AirPlaySession(localPort: 50001, address: "10.0.0.1")
 private let bystanderSession = AirPlaySession(localPort: 50002, address: "10.0.0.2")
+/// The sessions the fake opens to the target, in order.
+private let firstOpened = AirPlaySession(localPort: 51001, address: "10.0.0.1")
+private let secondOpened = AirPlaySession(localPort: 51002, address: "10.0.0.1")
 
 /// An Airfoil with two connected speakers and its own clock. All times are seconds since the
 /// reconnect began. The clock moves only while the reconnector pauses.
@@ -174,7 +177,7 @@ func testReconnector(_ t: inout Runner) async {
 
     do {
         let airfoil = FakeAirfoil()
-        t.equal(await airfoil.reconnect(), .reconnected, "reconnect: succeeds with a new session")
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "reconnect: succeeds with a new session")
         t.equal(airfoil.disconnectTimes, [0], "reconnect: one disconnect")
         t.equal(airfoil.connectTimes.count, 1, "reconnect: one connect")
         t.check(airfoil.connectTimes.allSatisfy { (2.5...3.5).contains($0) }, "reconnect: about 3 s apart")
@@ -184,7 +187,7 @@ func testReconnector(_ t: inout Runner) async {
     do {
         let airfoil = FakeAirfoil()
         airfoil.sessionDelay = 14
-        t.equal(await airfoil.reconnect(), .reconnected, "reconnect: waits for a slow session")
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "reconnect: waits for a slow session")
         t.equal(airfoil.connectTimes.count, 1, "reconnect: no second connect while Airfoil shows it as connected")
     }
     do {
@@ -201,7 +204,7 @@ func testReconnector(_ t: inout Runner) async {
     do {
         let airfoil = FakeAirfoil()
         airfoil.at(1) { airfoil.turnOn(target) }
-        t.equal(await airfoil.reconnect(), .reconnected, "by hand: the user's new session counts")
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "by hand: the user's new session counts")
         t.equal(airfoil.connectTimes, [], "by hand: no connect on top of the user's")
     }
 
@@ -210,7 +213,7 @@ func testReconnector(_ t: inout Runner) async {
     do {
         let airfoil = FakeAirfoil()
         airfoil.connectsIgnored = 1
-        t.equal(await airfoil.reconnect(), .reconnected, "connect ignored once: the second one works")
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "connect ignored once: the second one works")
         t.equal(airfoil.connectTimes.count, 2, "connect ignored once: sent twice")
         t.check(airfoil.connectTimes.last.map { (12...14).contains($0) } == true,
                 "connect ignored once: repeated after about 10 s")
@@ -218,7 +221,7 @@ func testReconnector(_ t: inout Runner) async {
     do {
         let airfoil = FakeAirfoil()
         airfoil.connectsThatFail = 1
-        t.equal(await airfoil.reconnect(), .reconnected, "connect failed once: the second one works")
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "connect failed once: the second one works")
     }
     do {
         let airfoil = FakeAirfoil()
@@ -236,7 +239,7 @@ func testReconnector(_ t: inout Runner) async {
     do {
         let airfoil = FakeAirfoil()
         airfoil.isConnectedFails = { $0 > 0 }
-        t.equal(await airfoil.reconnect(), .reconnected, "state unknown after the disconnect: connects anyway")
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "state unknown after the disconnect: connects anyway")
         t.equal(airfoil.connectTimes.count, 1, "state unknown after the disconnect: one connect is enough")
     }
 
@@ -245,7 +248,7 @@ func testReconnector(_ t: inout Runner) async {
     do {
         let airfoil = FakeAirfoil()
         airfoil.disconnectFails = true
-        t.equal(await airfoil.reconnect(), .reconnected, "disconnect reported an error but worked: connects again")
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened), "disconnect reported an error but worked: connects again")
     }
     do {
         let airfoil = FakeAirfoil()
@@ -272,7 +275,7 @@ func testReconnector(_ t: inout Runner) async {
         airfoil.disconnectFails = true
         airfoil.disconnectDelay = 4
         airfoil.isConnectedFails = { $0 > 0 && $0 < 4 }
-        t.equal(await airfoil.reconnect(), .reconnected,
+        t.equal(await airfoil.reconnect(), .reconnected(firstOpened),
                 "disconnect lands after the first connect: a later connect brings the speaker back")
     }
     do {
@@ -293,10 +296,27 @@ func testReconnector(_ t: inout Runner) async {
         airfoil.openSession(target)
         airfoil.disconnectFails = true
         airfoil.disconnectDelay = 4
-        _ = await airfoil.reconnect()
+        t.equal(await airfoil.reconnect(), .reconnected(secondOpened),
+                "second session open before the disconnect: success names the one opened afterwards")
         airfoil.advance(60)
         t.check(airfoil.targetIsOn,
                 "second session open before the disconnect: is not taken for a new one, so never left off")
+    }
+    do {
+        let airfoil = FakeAirfoil()
+        airfoil.disconnectFails = true
+        airfoil.disconnectDelay = 6
+        airfoil.at(2) { airfoil.openSession(target) }
+        t.equal(await airfoil.reconnect(), .reconnected(secondOpened),
+                "new session beside the old one: waits until the old one is gone")
+        airfoil.advance(60)
+        t.check(airfoil.targetIsOn, "new session beside the old one: a late disconnect doesn't leave the speaker off")
+    }
+    do {
+        let airfoil = FakeAirfoil()
+        airfoil.disconnectDelay = nil
+        airfoil.at(2) { airfoil.openSession(target) }
+        t.equal(await airfoil.reconnect(), .noNewSession(nil), "new session beside the old one: no success while both are open")
     }
 
     // MARK: Airfoil quits midway

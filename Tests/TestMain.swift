@@ -31,6 +31,7 @@ enum AirfoilReconnectTests {
         var t = Runner()
         testRoomTracker(&t)
         testSonosReply(&t)
+        testOverview(&t)
         await testReconnector(&t)
         print("\(t.passed) passed, \(t.failed) failed")
         if t.failed > 0 { exit(1) }

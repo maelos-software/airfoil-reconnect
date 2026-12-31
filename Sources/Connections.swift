@@ -36,29 +36,24 @@ enum Connections {
         return sessions
     }
 
-    /// Whether `address` is on a network this Mac is directly attached to. macOS asks the user before
-    /// it lets a program contact such an address, but not one that is reached through a router.
-    static func isOnOwnNetwork(_ address: String) -> Bool {
-        var target = in_addr()
-        guard inet_pton(AF_INET, address, &target) == 1 else { return false }
-        var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0 else { return false }
-        defer { freeifaddrs(first) }
-        var next = first
-        while let interface = next?.pointee {
-            next = interface.ifa_next
-            guard interface.ifa_flags & UInt32(IFF_BROADCAST) != 0,
-                  let own = ipv4(interface.ifa_addr),
-                  let mask = ipv4(interface.ifa_netmask)
-            else { continue }
-            if own & mask == target.s_addr & mask { return true }
+    /// Makes macOS ask for Local Network access now instead of when Airfoil first plays to a speaker on
+    /// the Mac's own network. macOS has no call for this, but connecting a UDP socket to a multicast
+    /// address counts as using the network and sends nothing.
+    /// https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy
+    static func requestLocalNetworkAccess() {
+        let descriptor = socket(AF_INET, SOCK_DGRAM, 0)
+        guard descriptor >= 0 else { return }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(5353).bigEndian
+        address.sin_addr.s_addr = inet_addr("224.0.0.251")
+        withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                _ = connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
         }
-        return false
-    }
-
-    private static func ipv4(_ address: UnsafeMutablePointer<sockaddr>?) -> in_addr_t? {
-        guard let address, address.pointee.sa_family == sa_family_t(AF_INET) else { return nil }
-        return address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
     }
 
     /// The kernel stores a port in network byte order in the low half of an int.

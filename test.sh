@@ -8,5 +8,5 @@ mkdir -p "$here/.build"
 
 swiftc -swift-version 6 -o "$here/.build/airfoil-reconnect-tests" \
     "$here/Sources/RoomTracker.swift" "$here/Sources/Reconnector.swift" "$here/Sources/Sonos.swift" \
-    "$here"/Tests/*.swift
+    "$here/Sources/Overview.swift" "$here"/Tests/*.swift
 "$here/.build/airfoil-reconnect-tests"

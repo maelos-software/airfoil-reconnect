@@ -1,14 +1,30 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- build.sh links this into the binary, where macOS looks for the text of the permission prompt. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>local.airfoil-reconnect</string>
+    <string>com.maelos.airfoil-reconnect</string>
     <key>CFBundleName</key>
+    <string>Airfoil Reconnect</string>
+    <key>CFBundleExecutable</key>
     <string>airfoil-reconnect</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1.0.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.4</string>
+    <!-- A menu bar app without a Dock icon. -->
+    <key>LSUIElement</key>
+    <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>It turns a Sonos room off and on again in Airfoil when the room is connected but never starts playing.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>It asks the Sonos rooms that Airfoil is connected to whether they are playing.</string>
     <!-- Sonos speakers only offer plain HTTP on their local address. -->
     <key>NSAppTransportSecurity</key>
     <dict>

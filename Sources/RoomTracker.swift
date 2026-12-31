@@ -13,9 +13,9 @@ struct Room: Hashable, Sendable {
 }
 
 struct RoomReading: Equatable, Sendable {
+    /// `source` is the room's CurrentURI, empty when nothing is loaded.
     enum State: Equatable, Sendable {
-        case playing
-        /// `source` is the room's CurrentURI, empty when nothing is loaded.
+        case playing(source: String)
         case stopped(source: String)
         case other(String)
     }
@@ -40,14 +40,17 @@ struct RoomTracker {
     }
 
     enum Event: Equatable {
-        /// `after` is nil for a session that was already open when tracking began.
-        case playing(after: TimeInterval?)
+        /// `after` is nil for a session that was already open when tracking began. `wasFixed` tells
+        /// whether the room plays because it was reconnected.
+        case playing(after: TimeInterval?, wasFixed: Bool)
         /// Reported on every reading until the caller reconnects the room or leaves it alone.
         case stuck(watchedFor: TimeInterval, attempt: Int)
         case gaveUp(attempts: Int)
         /// Stopped with Airfoil's own stream loaded, so the session did start.
         case stoppedAfterStarting
         case followsAnotherRoom
+        /// Reported once for a session that has never been read by the end of the close watch.
+        case unreadable
     }
 
     private enum Phase {
@@ -63,11 +66,15 @@ struct RoomTracker {
         var phase = Phase.waiting
         var stoppedInARow = 0
         var lastRead: TimeInterval?
+        /// Whether the room has answered, or its silence has been reported.
+        var isAccountedFor = false
     }
 
     let limits: Limits
     private var sessions: [AirPlaySession: Session] = [:]
     private var attempts: [String: Int] = [:]
+    /// Sessions that an attempt opened and that have neither played nor been given up on.
+    private var reconnected: Set<AirPlaySession> = []
     private var sawFirstUpdate: Bool
 
     /// Pass `airfoilWasRunning` when Airfoil was up before tracking began, so sessions in the first
@@ -79,6 +86,7 @@ struct RoomTracker {
 
     mutating func update(open: Set<AirPlaySession>, now: TimeInterval) {
         sessions = sessions.filter { open.contains($0.key) }
+        reconnected.formIntersection(open)
         for session in open where sessions[session] == nil {
             sessions[session] = Session(firstSeen: now, openedBefore: !sawFirstUpdate)
         }
@@ -101,17 +109,22 @@ struct RoomTracker {
 
         guard let reading else {
             session.stoppedInARow = 0
-            return nil
+            guard !session.isAccountedFor, now - session.firstSeen >= limits.closeWatch else { return nil }
+            session.isAccountedFor = true
+            return .unreadable
         }
+        session.isAccountedFor = true
         switch reading.state {
-        case .other:
-            session.stoppedInARow = 0
-            return nil
-
-        case .playing:
+        case .playing(let source) where source.contains("airplay:"):
             session.phase = .played
             attempts[reading.room.mac] = nil
-            return .playing(after: session.openedBefore ? nil : now - session.firstSeen)
+            let wasFixed = reconnected.remove(key) != nil
+            return .playing(after: session.openedBefore ? nil : now - session.firstSeen, wasFixed: wasFixed)
+
+        // Playing something else says nothing about this session, whose start may still have failed.
+        case .playing, .other:
+            session.stoppedInARow = 0
+            return nil
 
         case .stopped(let source):
             guard session.phase == .waiting else { return nil }
@@ -130,6 +143,7 @@ struct RoomTracker {
             let used = attempts[reading.room.mac, default: 0]
             guard used < limits.maxAttempts else {
                 session.phase = .leftAlone
+                reconnected.remove(key)
                 return .gaveUp(attempts: used)
             }
             return .stuck(watchedFor: watchedFor, attempt: used + 1)
@@ -138,9 +152,11 @@ struct RoomTracker {
 
     /// Counts one try at reconnecting `room`. The count returns to zero once the room plays. If the
     /// session survived the try, it needs a new run of stopped readings before it is stuck again.
-    mutating func countAttempt(_ room: Room, on key: AirPlaySession) {
+    /// `opened` is the session the try gave the room, if any.
+    mutating func countAttempt(_ room: Room, on key: AirPlaySession, opened: AirPlaySession?) {
         attempts[room.mac, default: 0] += 1
         sessions[key]?.stoppedInARow = 0
+        if let opened { reconnected.insert(opened) }
     }
 
     mutating func leaveAlone(_ key: AirPlaySession) {

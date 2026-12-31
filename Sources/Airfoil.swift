@@ -28,7 +28,7 @@ struct Airfoil: SpeakerControl {
 
     var isRunning: Bool { kill(pid, 0) == 0 }
 
-    /// Whether macOS lets this helper control Airfoil. If the user hasn't decided yet, macOS shows its
+    /// Whether macOS lets this app control Airfoil. If the user hasn't decided yet, macOS shows its
     /// prompt and this returns once they have answered.
     func requestPermission() async -> Permission {
         let pid = pid
