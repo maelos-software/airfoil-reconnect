@@ -43,8 +43,8 @@ macOS asks two questions when the app starts. The second one waits until Airfoil
 Click **Allow** so the app can ask the speakers what they are doing. Speakers on the same network
 as the Mac can't be reached without it.
 
-> “Airfoil Reconnect” wants access to control “Airfoil”. Allowing control will provide access to
-> documents and data in “Airfoil”, and to perform actions within that app.
+> “Airfoil Reconnect.app” wants access to control “Airfoil.app”. Allowing control will provide access
+> to documents and data in “Airfoil.app”, and to perform actions within that app.
 
 Click **Allow** so the app can turn a stuck room off and on again. Without it the app only logs
 stuck rooms.
