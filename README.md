@@ -80,6 +80,8 @@ dimmed when Airfoil isn't running or reconnecting is turned off.
   after 20 attempts, about five minutes, until the room plays or Airfoil restarts.
 - **Open at Login** starts the app when you log in. It is on after the first start.
 - **Show Log** opens `~/Library/Logs/airfoil-reconnect/airfoil-reconnect.log`.
+- **Hide Menu Bar Icon** hides the icon while the app keeps running. To bring it back, open Airfoil
+  Reconnect from your Applications folder. It also comes back when a permission is missing.
 
 ## How it works
 

@@ -47,7 +47,8 @@ Someone may be listening on the machine you work on.
 - An unreadable reply is nil, never "stopped" and never an empty source.
 - Address Apple events to Airfoil's process id. An event addressed by name launches Airfoil after it
   has quit.
-- Use only frameworks that come with macOS, and keep the menu a plain `NSMenu` without windows.
+- Use only frameworks that come with macOS, and keep the menu a plain `NSMenu` without windows. The one
+  dialog confirms hiding the icon, because the user has to know how to get it back.
 - `test.sh` lists the source files it compiles. Add a new testable file there, and call its test
   function in `Tests/TestMain.swift`.
 - Use made-up MAC addresses, room names and IP addresses in tests and docs.

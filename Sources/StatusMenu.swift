@@ -4,6 +4,8 @@ import ServiceManagement
 /// The menu bar item with the state of the rooms and the preferences.
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
+    private static let isHiddenKey = "hidesMenuBarIcon"
+
     private let watcher: Watcher
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
@@ -26,6 +28,19 @@ final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
         Task { await watcher.refresh() }
     }
 
+    /// Opening the app is how the user gets a hidden icon back, also when it wasn't running. Only a start
+    /// at login keeps the icon hidden.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let reason = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
+        if reason != keyAELaunchedAsLogInItem { setHidden(false) }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        setHidden(false)
+        return false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard watcher.overview.reconnecting != nil else { return .terminateNow }
         watcher.afterReconnect = { sender.reply(toApplicationShouldTerminate: true) }
@@ -38,6 +53,7 @@ final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
         item.button?.image = MenuBarIcon.image(
             needsAttention: isMissingPermission, description: "Airfoil Reconnect, \(overview.headline)"
         )
+        item.isVisible = overview.showsIcon(isHidden: UserDefaults.standard.bool(forKey: Self.isHiddenKey))
         item.button?.appearsDisabled = !overview.airfoilIsRunning || !overview.isOn
 
         menu.removeAllItems()
@@ -57,6 +73,8 @@ final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
         add("Open at Login", #selector(toggleLoginItem), isChecked: SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
         add("Show Log", #selector(showLog))
+        // While a permission is missing the icon stays, so hiding it would seem to do nothing.
+        add("Hide Menu Bar Icon…", #selector(hideIcon), isEnabled: !isMissingPermission)
         add("Quit", #selector(quit))
     }
 
@@ -120,6 +138,22 @@ final class StatusMenu: NSObject, NSMenuDelegate, NSApplicationDelegate {
         let pane = watcher.overview.missingPermission == .automation ? "Privacy_Automation" : "Privacy"
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    @objc private func hideIcon() {
+        let alert = NSAlert()
+        alert.messageText = "Hide the menu bar icon?"
+        alert.informativeText = "Airfoil Reconnect keeps running. To bring the icon back, open Airfoil Reconnect "
+            + "from your Applications folder. It also comes back when the app needs a permission."
+        alert.addButton(withTitle: "Hide Icon")
+        alert.addButton(withTitle: "Cancel")
+        NSApplication.shared.activate()
+        if alert.runModal() == .alertFirstButtonReturn { setHidden(true) }
+    }
+
+    private func setHidden(_ isHidden: Bool) {
+        UserDefaults.standard.set(isHidden, forKey: Self.isHiddenKey)
+        show()
     }
 
     @objc private func showLog() {

@@ -45,6 +45,8 @@ func testOverview(_ t: inout Runner) {
         overview.rooms = rooms
         overview.silentSpeakers = silent
         t.equal(overview.missingPermission, expected, "missing permission: \(name)")
+        t.equal(overview.showsIcon(isHidden: true), expected != nil, "hidden icon: \(name)")
+        t.check(overview.showsIcon(isHidden: false), "visible icon: \(name)")
     }
 
     // MARK: fixText
